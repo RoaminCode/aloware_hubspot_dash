@@ -1,0 +1,113 @@
+// Prisma schema for the Aloware <-> HubSpot dashboard.
+// SQLite for local/MVP. Swap `provider` to "postgresql" later without model changes.
+
+generator client {
+  provider      = "prisma-client-js"
+  binaryTargets = ["native", "debian-openssl-3.0.x"]
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+/// A Sales Coach / phone agent, sourced from Aloware users and matched to a HubSpot owner.
+model Agent {
+  id          String   @id @default(cuid())
+  alowareId   String   @unique
+  hubspotOwnerId String? @unique
+  name        String
+  email       String?
+  calls       Call[]
+  messages    Message[]
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+}
+
+/// A unified person record. Reconciled across Aloware and HubSpot by phone (E.164) then email.
+model Contact {
+  id          String   @id @default(cuid())
+  alowareId   String?  @unique
+  hubspotId   String?  @unique
+  firstName   String?
+  lastName    String?
+  email       String?
+  /// Normalized E.164 phone used as the primary cross-system match key.
+  phone       String?
+  calls       Call[]
+  messages    Message[]
+  deals       Deal[]
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@index([phone])
+  @@index([email])
+}
+
+/// A call event from Aloware (via REST sync or inbound webhook).
+model Call {
+  id          String   @id @default(cuid())
+  alowareId   String   @unique
+  agentId     String?
+  contactId   String?
+  /// "inbound" | "outbound"
+  direction   String
+  /// Talk time in seconds.
+  durationSec Int      @default(0)
+  /// Aloware disposition / outcome, e.g. "answered", "voicemail", "no-answer".
+  disposition String?
+  occurredAt  DateTime
+  createdAt   DateTime @default(now())
+
+  agent       Agent?   @relation(fields: [agentId], references: [id])
+  contact     Contact? @relation(fields: [contactId], references: [id])
+
+  @@index([occurredAt])
+  @@index([agentId])
+}
+
+/// An SMS event from Aloware.
+model Message {
+  id          String   @id @default(cuid())
+  alowareId   String   @unique
+  agentId     String?
+  contactId   String?
+  /// "inbound" | "outbound"
+  direction   String
+  body        String?
+  occurredAt  DateTime
+  createdAt   DateTime @default(now())
+
+  agent       Agent?   @relation(fields: [agentId], references: [id])
+  contact     Contact? @relation(fields: [contactId], references: [id])
+
+  @@index([occurredAt])
+  @@index([agentId])
+}
+
+/// A HubSpot deal, used to tie call/SMS activity to pipeline outcomes.
+model Deal {
+  id          String   @id @default(cuid())
+  hubspotId   String   @unique
+  contactId   String?
+  name        String?
+  stage       String?
+  amount      Float?
+  ownerId     String?
+  closeDate   DateTime?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  contact     Contact? @relation(fields: [contactId], references: [id])
+
+  @@index([stage])
+}
+
+/// Tracks the last successful sync per source so pulls can be incremental.
+model SyncState {
+  /// e.g. "aloware:calls", "hubspot:contacts"
+  source      String   @id
+  lastSyncAt  DateTime?
+  cursor      String?
+  updatedAt   DateTime @updatedAt
+}
